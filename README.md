@@ -25,3 +25,7 @@ In GitHub's Release UI, create a `v<version>` tag targeting `main`, then publish
 - [Working guide](AGENTS.md) — repository workflow, local validation, and documentation maintenance.
 - [Architecture](ARCHITECTURE.md) — app structure, download flow, and release boundary.
 - [Changelog](CHANGELOG.md) — user-visible changes and documentation history.
+
+## Repository language
+
+Write contributor documentation, code comments, issues, commit messages, pull requests and reviews in English. Keep the English and Traditional Chinese lesson text together and preserve the language switcher. Check new and edited content against the [language rules](AGENTS.md#repository-language) before opening a pull request.

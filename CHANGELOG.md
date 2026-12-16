@@ -11,5 +11,6 @@ and GitHub releases.
 
 ### Documentation
 
+- Added English contribution guidelines, issue and PR templates, and automatic owner assignment for new issues and same-repository PRs.
 - Added root architecture and changelog entry points and linked them from the
   repository guide and README.
