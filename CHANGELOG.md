@@ -5,6 +5,10 @@ and GitHub releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Use whole-file metadata or show Unknown when any selected track lacks a usable size.
+
 ### Added
 
 - Added merged same-repository branch cleanup with pre-delete branch checks, an explicit SHA lease, and 22 regression tests.

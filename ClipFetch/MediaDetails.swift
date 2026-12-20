@@ -28,13 +28,21 @@ struct MediaDetails: Equatable, Sendable {
         return "\(width) × \(height)"
     }
 
+    private static func totalSize(of formats: [InspectionFormat]) -> Int64? {
+        guard !formats.isEmpty else { return nil }
+        var total: Int64 = 0
+        for format in formats {
+            guard let size = format.filesize ?? format.filesizeApprox,
+                  size > 0, size <= Int64.max - total else { return nil }
+            total += size
+        }
+        return total
+    }
+
     static func decode(_ data: Data) throws -> Self {
         let output = try JSONDecoder().decode(InspectionOutput.self, from: data)
         let selectedFormats = output.requestedFormats ?? []
         let videoFormat = selectedFormats.first { $0.width != nil && $0.height != nil }
-        let selectedSize = selectedFormats.reduce(Int64.zero) { size, format in
-            size + (format.filesize ?? format.filesizeApprox ?? 0)
-        }
         let qualityOptions = Set((output.formats ?? []).compactMap { format -> QualityOption? in
             guard format.fileExtension == "mp4",
                   format.vcodec != "none",
@@ -56,7 +64,7 @@ struct MediaDetails: Equatable, Sendable {
             title: output.title,
             thumbnailURL: output.thumbnail.flatMap(URL.init(string:)),
             duration: output.duration,
-            estimatedSize: selectedSize > 0 ? selectedSize : output.filesize ?? output.filesizeApprox,
+            estimatedSize: totalSize(of: selectedFormats) ?? output.filesize ?? output.filesizeApprox,
             width: videoFormat?.width ?? output.width,
             height: videoFormat?.height ?? output.height,
             qualityOptions: [.best] + qualityOptions

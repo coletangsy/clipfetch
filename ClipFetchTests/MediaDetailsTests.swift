@@ -3,6 +3,19 @@ import XCTest
 @testable import ClipFetch
 
 final class MediaDetailsTests: XCTestCase {
+    func testIncompleteTrackSizesFallBackToWholeFileMetadata() throws {
+        let tracks = #""requested_formats":[{"filesize":1000},{"ext":"m4a"}]"#
+        for (fields, expected) in [
+            (tracks, nil as Int64?),
+            (tracks + #","filesize_approx":9000"#, 9000),
+            (tracks + #","filesize":8000,"filesize_approx":9000"#, 8000),
+            (#""filesize":1234"#, 1234),
+        ] {
+            let json = #"{"title":"Demo",\#(fields)}"#
+            XCTAssertEqual(try MediaDetails.decode(Data(json.utf8)).estimatedSize, expected)
+        }
+    }
+
     func testDecodesSelectedBestMP4Details() throws {
         let output = """
         {
