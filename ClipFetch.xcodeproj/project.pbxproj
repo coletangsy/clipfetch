@@ -26,6 +26,14 @@
 		F10000000000000000000002 /* Download.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000012 /* Download.swift */; };
 		G10000000000000000000001 /* CommentExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = G10000000000000000000011 /* CommentExport.swift */; };
 		G10000000000000000000002 /* CommentExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = G10000000000000000000012 /* CommentExportTests.swift */; };
+		H10000000000000000000001 /* CommentExportTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000011 /* CommentExportTypes.swift */; };
+		H10000000000000000000002 /* CommentExportParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000012 /* CommentExportParser.swift */; };
+		H10000000000000000000003 /* CommentExportRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000013 /* CommentExportRenderer.swift */; };
+		H10000000000000000000004 /* CommentExportKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000014 /* CommentExportKeychain.swift */; };
+		H10000000000000000000005 /* CommentExportWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000015 /* CommentExportWriter.swift */; };
+		H10000000000000000000006 /* YTDLPCommentFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000016 /* YTDLPCommentFetcher.swift */; };
+		H10000000000000000000007 /* OpenRouterTranslationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000017 /* OpenRouterTranslationClient.swift */; };
+		H10000000000000000000008 /* BundledCommentExportClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000018 /* BundledCommentExportClient.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,6 +56,14 @@
 		F10000000000000000000012 /* Download.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Download.swift; sourceTree = "<group>"; };
 		G10000000000000000000011 /* CommentExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExport.swift; sourceTree = "<group>"; };
 		G10000000000000000000012 /* CommentExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExportTests.swift; sourceTree = "<group>"; };
+		H10000000000000000000011 /* CommentExportTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExportTypes.swift; sourceTree = "<group>"; };
+		H10000000000000000000012 /* CommentExportParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExportParser.swift; sourceTree = "<group>"; };
+		H10000000000000000000013 /* CommentExportRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExportRenderer.swift; sourceTree = "<group>"; };
+		H10000000000000000000014 /* CommentExportKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExportKeychain.swift; sourceTree = "<group>"; };
+		H10000000000000000000015 /* CommentExportWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentExportWriter.swift; sourceTree = "<group>"; };
+		H10000000000000000000016 /* YTDLPCommentFetcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YTDLPCommentFetcher.swift; sourceTree = "<group>"; };
+		H10000000000000000000017 /* OpenRouterTranslationClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenRouterTranslationClient.swift; sourceTree = "<group>"; };
+		H10000000000000000000018 /* BundledCommentExportClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundledCommentExportClient.swift; sourceTree = "<group>"; };
 		A10000000000000000000021 /* ClipFetch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClipFetch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000022 /* ClipFetchTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ClipFetchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -94,6 +110,14 @@
 				C10000000000000000000013 /* ffmpeg */,
 				C10000000000000000000014 /* qjs */,
 				G10000000000000000000011 /* CommentExport.swift */,
+				H10000000000000000000011 /* CommentExportTypes.swift */,
+				H10000000000000000000012 /* CommentExportParser.swift */,
+				H10000000000000000000013 /* CommentExportRenderer.swift */,
+				H10000000000000000000014 /* CommentExportKeychain.swift */,
+				H10000000000000000000015 /* CommentExportWriter.swift */,
+				H10000000000000000000016 /* YTDLPCommentFetcher.swift */,
+				H10000000000000000000017 /* OpenRouterTranslationClient.swift */,
+				H10000000000000000000018 /* BundledCommentExportClient.swift */,
 			);
 			path = ClipFetch;
 			sourceTree = "<group>";
@@ -231,6 +255,14 @@
 				C10000000000000000000002 /* YTDLPDownloader.swift in Sources */,
 				F10000000000000000000002 /* Download.swift in Sources */,
 				G10000000000000000000001 /* CommentExport.swift in Sources */,
+				H10000000000000000000001 /* CommentExportTypes.swift in Sources */,
+				H10000000000000000000002 /* CommentExportParser.swift in Sources */,
+				H10000000000000000000003 /* CommentExportRenderer.swift in Sources */,
+				H10000000000000000000004 /* CommentExportKeychain.swift in Sources */,
+				H10000000000000000000005 /* CommentExportWriter.swift in Sources */,
+				H10000000000000000000006 /* YTDLPCommentFetcher.swift in Sources */,
+				H10000000000000000000007 /* OpenRouterTranslationClient.swift in Sources */,
+				H10000000000000000000008 /* BundledCommentExportClient.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
