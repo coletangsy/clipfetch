@@ -38,6 +38,13 @@ outside the supported trust boundary. Downloaded files belong in the user's
 Downloads directory, while release packaging remains separate from source and
 tests.
 
+The export client saves the original before requesting a translation. A service
+failure allows Retry Translation. If only the translated file could not be
+written, Retry Save reuses the validated translation in memory and preserves
+the existing file. Completing, cancelling, leaving the export via Change URL,
+or starting another export clears the retry context. It does not persist
+across app launches.
+
 ## Maintenance
 
 Update this document when the app's download/export boundary, bundled tool

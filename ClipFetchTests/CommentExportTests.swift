@@ -232,6 +232,94 @@ final class YTDLPCommentFetcherTests: XCTestCase {
 
 @MainActor
 final class BundledCommentExportClientTests: XCTestCase {
+    func testSaveConflictRetriesOnlyWritingEvenAfterTranslationRetry() async throws {
+        enum Scenario { case direct, afterBlank, abandon }
+        for scenario in [Scenario.direct, .afterBlank, .abandon] {
+            let firstResponseIsBlank = scenario == .afterBlank
+            let manager = FileManager.default
+            let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? manager.removeItem(at: directory) }
+            let tool = directory.appendingPathComponent("yt-dlp")
+            try """
+            #!/bin/sh
+            echo fetch >> "$(dirname "$0")/calls"
+            printf '%s' '{"title":"Demo","id":"x","comments":[{"id":"c","text":"Hello","author":"@target","timestamp":100}]}'
+            """.write(to: tool, atomically: true, encoding: .utf8)
+            try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+
+            let folder = directory.appendingPathComponent("Demo [x]", isDirectory: true)
+            let original = folder.appendingPathComponent("target.original.txt")
+            let translated = folder.appendingPathComponent("target.zh-Hant.txt")
+            let blank = try translationResponse([("c", " ")])
+            let valid = try translationResponse([("c", "你好")])
+            var requests = 0
+            TestURLProtocol.handler = { request in
+                requests += 1
+                let invalid = firstResponseIsBlank && requests == 1
+                if !invalid && requests <= (firstResponseIsBlank ? 2 : 1) {
+                    XCTAssertTrue(manager.createFile(atPath: translated.path, contents: Data("keep".utf8)))
+                }
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, invalid ? blank : valid)
+            }
+            defer { TestURLProtocol.handler = nil }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [TestURLProtocol.self]
+            let client = BundledCommentExportClient(
+                fetcher: YTDLPCommentFetcher(executableURL: tool),
+                downloadsURL: directory,
+                credentialStore: TestCredentialStore(storedValue: "fake"),
+                session: URLSession(configuration: configuration)
+            )
+            let export = CommentExport(client: client)
+            export.updateSourceURL("https://youtu.be/demo")
+            export.updateAuthor("@target")
+            export.selectDiscussionSource(.videoComments)
+            await export.start()
+            let originalData = try Data(contentsOf: original)
+            XCTAssertEqual(String(decoding: originalData, as: UTF8.self), "[1970-01-01T00:01:40Z] [@target] Hello\n")
+            if firstResponseIsBlank {
+                guard case .failed(_, _, .translation(let result)) = export.state else { return XCTFail("Expected translation retry") }
+                XCTAssertEqual(result.originalURL, original)
+                XCTAssertFalse(manager.fileExists(atPath: translated.path))
+                await export.retryTranslation()
+            }
+            guard case .failed(_, _, .save(let result)) = export.state else { return XCTFail("Expected save retry") }
+            XCTAssertEqual(result.originalURL, original)
+            XCTAssertEqual(try Data(contentsOf: translated), Data("keep".utf8))
+            await export.retry()
+            guard case .failed(_, _, .save) = export.state else { return XCTFail("Conflict must remain retryable") }
+            XCTAssertEqual(try Data(contentsOf: translated), Data("keep".utf8))
+            if scenario == .abandon {
+                export.showSourceURLEntry()
+                try await assertNoPendingRetry(client)
+                await export.start()
+                guard case let .completed(fresh) = export.state else { return XCTFail("Expected new export") }
+                XCTAssertNotEqual(fresh.folderURL, folder)
+                XCTAssertEqual(requests, 2)
+                XCTAssertEqual(try Data(contentsOf: translated), Data("keep".utf8))
+                continue
+            }
+            try manager.removeItem(at: translated)
+            await export.retry()
+            guard case let .completed(saved) = export.state else { return XCTFail("Expected saved translation") }
+            XCTAssertEqual(saved.translatedURL, translated)
+            try await assertNoPendingRetry(client)
+            XCTAssertEqual(try Data(contentsOf: original), originalData)
+            XCTAssertEqual(try String(contentsOf: translated, encoding: .utf8), "[1970-01-01T00:01:40Z] [@target] 你好\n")
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8), "fetch\n")
+            XCTAssertEqual(requests, firstResponseIsBlank ? 2 : 1)
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).sorted(), ["target.original.txt", "target.zh-Hant.txt"])
+        }
+    }
+
+    private func assertNoPendingRetry(_ client: BundledCommentExportClient) async throws {
+        do {
+            _ = try await client.retryTranslation { _ in }
+            XCTFail("A finished or abandoned export must not be retryable")
+        } catch CommentExportError.noTranslationToRetry {}
+    }
+
     func testCancellingTranslationDoesNotPoisonTheNextFetch() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -244,12 +332,10 @@ final class BundledCommentExportClientTests: XCTestCase {
         """.write(to: toolURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toolURL.path)
 
-        BlockingURLProtocol.reset()
         let requestStarted = expectation(description: "translation request started")
         BlockingURLProtocol.onStart = { requestStarted.fulfill() }
         defer {
             BlockingURLProtocol.onStart = nil
-            BlockingURLProtocol.reset()
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BlockingURLProtocol.self]
@@ -280,6 +366,7 @@ final class BundledCommentExportClientTests: XCTestCase {
             }
         }
 
+        try await assertNoPendingRetry(client)
         let secondRequest = CommentExportRequest(
             sourceURL: sourceURL,
             source: .videoComments,
@@ -321,6 +408,21 @@ final class CommentExportTests: XCTestCase {
         XCTAssertTrue(export.canStart)
     }
 
+    func testOriginalSaveFailureRetriesTheWholeExport() async {
+        let client = CommentExportTestClient(hasTranslationKey: true, startResults: [
+            .failure(CommentExportError.saveFailed("full")),
+            .failure(CommentExportError.saveFailed("still full")),
+        ])
+        let export = CommentExport(client: client)
+        export.updateSourceURL("https://youtu.be/demo")
+        export.updateAuthor("@target")
+        await export.start()
+        guard case .failed(_, _, .export) = export.state else { return XCTFail("Expected full retry") }
+        await export.retry()
+        XCTAssertEqual(client.startCount, 2)
+        XCTAssertEqual(client.retryTranslationCount, 0)
+    }
+
     func testTranslationFailureKeepsOriginalAndRetriesWithoutStartingAnotherFetch() async {
         let original = CommentExportResult(
             folderURL: URL(fileURLWithPath: "/Downloads/Video [id]"),
@@ -344,9 +446,8 @@ final class CommentExportTests: XCTestCase {
         export.updateAuthor("@target")
 
         await export.start()
-        if case let .failed(_, diagnostics, canRetryTranslation, result) = export.state {
+        if case let .failed(_, diagnostics, .translation(result)) = export.state {
             XCTAssertEqual(diagnostics, "temporarily unavailable")
-            XCTAssertTrue(canRetryTranslation)
             XCTAssertEqual(result, original)
         } else {
             XCTFail("Expected translation failure")
@@ -435,6 +536,30 @@ final class OpenRouterTranslationClientTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret-key")
     }
 
+    func testRejectsBlankTranslationsAndPreservesValidWhitespaceAndOrder() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        let client = OpenRouterTranslationClient(apiKey: "fake", session: URLSession(configuration: configuration))
+        let entries = ["one", "two"].map {
+            CommentEntry(id: $0, parentID: nil, authorHandle: "@target", authorChannelID: nil, text: $0, publishedAt: nil, videoOffsetTimeMsec: 0, parentText: nil)
+        }
+        defer { TestURLProtocol.handler = nil }
+        for (id, text) in [("one", ""), ("one", "  "), ("one", "\n"), ("two", "duplicate"), ("one", " 你好 ")] {
+            let response = try translationResponse([("two", "🙂"), (id, text)])
+            TestURLProtocol.handler = { request in
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, response)
+            }
+            do {
+                let values = try await client.translate(entries) { _ in }
+                XCTAssertEqual(text, " 你好 ")
+                XCTAssertEqual(try CommentEntryRenderer.renderTranslated(entries, source: .liveChatReplay, translations: values),
+                               "[0:00:00] [@target]  你好 \n\n[0:00:00] [@target] 🙂\n")
+            } catch TranslationError.invalidBatch {
+                XCTAssertNotEqual(text, " 你好 ")
+            }
+        }
+    }
+
     func testRejectsMissingOrDuplicateTranslationIDs() async throws {
         TestURLProtocol.handler = { request in
             (
@@ -493,7 +618,16 @@ private final class CommentExportTestClient: CommentExportClient {
         return try retryResults.removeFirst().get()
     }
 
+    func discardRetry() {}
+
     func cancel() {}
+}
+
+private func translationResponse(_ pairs: [(String, String)]) throws -> Data {
+    let translations = pairs.map { ["id": $0.0, "translation": $0.1] }
+    let data = try JSONSerialization.data(withJSONObject: ["translations": translations])
+    let message = ["content": String(decoding: data, as: UTF8.self)]
+    return try JSONSerialization.data(withJSONObject: ["choices": [["message": message]]])
 }
 
 private final class TestURLProtocol: URLProtocol {
@@ -553,6 +687,8 @@ private final class DelayedCommentExportTestClient: CommentExportClient {
         throw CommentExportError.noTranslationToRetry
     }
 
+    func discardRetry() {}
+
     func cancel() {
         continuation?.resume(returning: result)
         continuation = nil
@@ -560,38 +696,17 @@ private final class DelayedCommentExportTestClient: CommentExportClient {
 }
 
 private final class BlockingURLProtocol: URLProtocol {
-    private static let lock = NSLock()
-    private static var cancelled = false
     static var onStart: (() -> Void)?
-
-    static func reset() {
-        lock.lock()
-        cancelled = false
-        lock.unlock()
-    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        // Leave the request pending without blocking URLSession's protocol thread.
         Self.onStart?()
-        while !Self.isCancelled() {
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
     }
 
-    override func stopLoading() {
-        Self.lock.lock()
-        Self.cancelled = true
-        Self.lock.unlock()
-    }
-
-    private static func isCancelled() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+    override func stopLoading() {}
 }
 
 private struct TestCredentialStore: CredentialStore {

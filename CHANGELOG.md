@@ -5,6 +5,12 @@ and GitHub releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Use whole-file metadata or show Unknown when any selected track lacks a usable size.
+- Reject blank translations of nonblank comments and keep the original available for translation retry.
+- Keep completed translations in memory after a save failure. Retry Save writes to the same folder without fetching comments or spending more credits.
+
 ### Added
 
 - Added merged same-repository branch cleanup with pre-delete branch checks, an explicit SHA lease, and 22 regression tests.
