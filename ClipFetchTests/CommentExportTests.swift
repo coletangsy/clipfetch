@@ -244,12 +244,10 @@ final class BundledCommentExportClientTests: XCTestCase {
         """.write(to: toolURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: toolURL.path)
 
-        BlockingURLProtocol.reset()
         let requestStarted = expectation(description: "translation request started")
         BlockingURLProtocol.onStart = { requestStarted.fulfill() }
         defer {
             BlockingURLProtocol.onStart = nil
-            BlockingURLProtocol.reset()
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [BlockingURLProtocol.self]
@@ -560,38 +558,17 @@ private final class DelayedCommentExportTestClient: CommentExportClient {
 }
 
 private final class BlockingURLProtocol: URLProtocol {
-    private static let lock = NSLock()
-    private static var cancelled = false
     static var onStart: (() -> Void)?
-
-    static func reset() {
-        lock.lock()
-        cancelled = false
-        lock.unlock()
-    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        // Leave the request pending without blocking URLSession's protocol thread.
         Self.onStart?()
-        while !Self.isCancelled() {
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
     }
 
-    override func stopLoading() {
-        Self.lock.lock()
-        Self.cancelled = true
-        Self.lock.unlock()
-    }
-
-    private static func isCancelled() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+    override func stopLoading() {}
 }
 
 private struct TestCredentialStore: CredentialStore {
