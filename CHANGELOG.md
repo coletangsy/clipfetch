@@ -8,6 +8,7 @@ and GitHub releases.
 ### Fixed
 
 - Use whole-file metadata or show Unknown when any selected track lacks a usable size.
+- Reject blank translations of nonblank comments and keep the original available for translation retry.
 
 ### Added
 

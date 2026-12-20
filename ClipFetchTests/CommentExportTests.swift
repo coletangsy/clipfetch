@@ -433,6 +433,30 @@ final class OpenRouterTranslationClientTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer secret-key")
     }
 
+    func testRejectsBlankTranslationsAndPreservesValidWhitespaceAndOrder() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestURLProtocol.self]
+        let client = OpenRouterTranslationClient(apiKey: "fake", session: URLSession(configuration: configuration))
+        let entries = ["one", "two"].map {
+            CommentEntry(id: $0, parentID: nil, authorHandle: "@target", authorChannelID: nil, text: $0, publishedAt: nil, videoOffsetTimeMsec: 0, parentText: nil)
+        }
+        defer { TestURLProtocol.handler = nil }
+        for (id, text) in [("one", ""), ("one", "  "), ("one", "\n"), ("two", "duplicate"), ("one", " 你好 ")] {
+            let response = try translationResponse([("two", "🙂"), (id, text)])
+            TestURLProtocol.handler = { request in
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, response)
+            }
+            do {
+                let values = try await client.translate(entries) { _ in }
+                XCTAssertEqual(text, " 你好 ")
+                XCTAssertEqual(try CommentEntryRenderer.renderTranslated(entries, source: .liveChatReplay, translations: values),
+                               "[0:00:00] [@target]  你好 \n\n[0:00:00] [@target] 🙂\n")
+            } catch TranslationError.invalidBatch {
+                XCTAssertNotEqual(text, " 你好 ")
+            }
+        }
+    }
+
     func testRejectsMissingOrDuplicateTranslationIDs() async throws {
         TestURLProtocol.handler = { request in
             (
@@ -492,6 +516,13 @@ private final class CommentExportTestClient: CommentExportClient {
     }
 
     func cancel() {}
+}
+
+private func translationResponse(_ pairs: [(String, String)]) throws -> Data {
+    let translations = pairs.map { ["id": $0.0, "translation": $0.1] }
+    let data = try JSONSerialization.data(withJSONObject: ["translations": translations])
+    let message = ["content": String(decoding: data, as: UTF8.self)]
+    return try JSONSerialization.data(withJSONObject: ["choices": [["message": message]]])
 }
 
 private final class TestURLProtocol: URLProtocol {

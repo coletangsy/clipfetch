@@ -1099,7 +1099,13 @@ final class OpenRouterTranslationClient {
                   returnedIDs.count == Set(returnedIDs).count else {
                 throw TranslationError.invalidBatch("OpenRouter did not return exactly one translation for every entry.")
             }
-            return Dictionary(uniqueKeysWithValues: translated.translations.map { ($0.id, $0.translation) })
+            let values = Dictionary(uniqueKeysWithValues: translated.translations.map { ($0.id, $0.translation) })
+            for entry in entries where !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let value = values[entry.id], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw TranslationError.invalidBatch("OpenRouter returned a blank translation.")
+                }
+            }
+            return values
         } catch let error as TranslationError {
             throw error
         } catch {
