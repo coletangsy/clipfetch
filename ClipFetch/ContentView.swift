@@ -76,8 +76,8 @@ struct ContentView: View {
                 exportInProgress(progress)
             case let .completed(result):
                 exportCompleted(result)
-            case let .failed(message, diagnostics, canRetryTranslation, result):
-                exportFailed(message: message, diagnostics: diagnostics, canRetryTranslation: canRetryTranslation, result: result)
+            case let .failed(message, diagnostics, retry):
+                exportFailed(message: message, diagnostics: diagnostics, retry: retry)
             case let .cancelled(result):
                 exportCancelled(result)
             }
@@ -401,8 +401,7 @@ struct ContentView: View {
     private func exportFailed(
         message: String,
         diagnostics: String?,
-        canRetryTranslation: Bool,
-        result: CommentExportResult?
+        retry: CommentExport.Retry
     ) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 6) {
@@ -410,10 +409,14 @@ struct ContentView: View {
                     .font(.largeTitle.weight(.bold))
                 Text(message)
                     .foregroundStyle(.secondary)
-                if let result {
-                    Text("Original Entries: \(result.originalURL.lastPathComponent)")
+                switch retry {
+                case .export:
+                    EmptyView()
+                case .translation(let result), .save(let result):
+                    Text("Original Entries: \(result.originalURL.path)")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
 
@@ -422,15 +425,9 @@ struct ContentView: View {
                 if let diagnostics {
                     Button("Copy diagnostics") { copyDiagnostics(diagnostics) }
                 }
-                if canRetryTranslation {
-                    Button("Retry Translation") { requestRetryTranslation() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(mint)
-                } else {
-                    Button("Retry") { requestExportRetry() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(mint)
-                }
+                Button(retryTitle(for: retry), action: requestExportRetry)
+                    .buttonStyle(.borderedProminent)
+                    .tint(mint)
             }
         }
     }
@@ -480,8 +477,12 @@ struct ContentView: View {
         Task { await export.retry() }
     }
 
-    private func requestRetryTranslation() {
-        Task { await export.retryTranslation() }
+    private func retryTitle(for retry: CommentExport.Retry) -> String {
+        switch retry {
+        case .export: "Retry"
+        case .translation: "Retry Translation"
+        case .save: "Retry Save"
+        }
     }
 
     private func cancelDownload() {

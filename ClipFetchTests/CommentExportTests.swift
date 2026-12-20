@@ -232,6 +232,94 @@ final class YTDLPCommentFetcherTests: XCTestCase {
 
 @MainActor
 final class BundledCommentExportClientTests: XCTestCase {
+    func testSaveConflictRetriesOnlyWritingEvenAfterTranslationRetry() async throws {
+        enum Scenario { case direct, afterBlank, abandon }
+        for scenario in [Scenario.direct, .afterBlank, .abandon] {
+            let firstResponseIsBlank = scenario == .afterBlank
+            let manager = FileManager.default
+            let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? manager.removeItem(at: directory) }
+            let tool = directory.appendingPathComponent("yt-dlp")
+            try """
+            #!/bin/sh
+            echo fetch >> "$(dirname "$0")/calls"
+            printf '%s' '{"title":"Demo","id":"x","comments":[{"id":"c","text":"Hello","author":"@target","timestamp":100}]}'
+            """.write(to: tool, atomically: true, encoding: .utf8)
+            try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+
+            let folder = directory.appendingPathComponent("Demo [x]", isDirectory: true)
+            let original = folder.appendingPathComponent("target.original.txt")
+            let translated = folder.appendingPathComponent("target.zh-Hant.txt")
+            let blank = try translationResponse([("c", " ")])
+            let valid = try translationResponse([("c", "你好")])
+            var requests = 0
+            TestURLProtocol.handler = { request in
+                requests += 1
+                let invalid = firstResponseIsBlank && requests == 1
+                if !invalid && requests <= (firstResponseIsBlank ? 2 : 1) {
+                    XCTAssertTrue(manager.createFile(atPath: translated.path, contents: Data("keep".utf8)))
+                }
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, invalid ? blank : valid)
+            }
+            defer { TestURLProtocol.handler = nil }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [TestURLProtocol.self]
+            let client = BundledCommentExportClient(
+                fetcher: YTDLPCommentFetcher(executableURL: tool),
+                downloadsURL: directory,
+                credentialStore: TestCredentialStore(storedValue: "fake"),
+                session: URLSession(configuration: configuration)
+            )
+            let export = CommentExport(client: client)
+            export.updateSourceURL("https://youtu.be/demo")
+            export.updateAuthor("@target")
+            export.selectDiscussionSource(.videoComments)
+            await export.start()
+            let originalData = try Data(contentsOf: original)
+            XCTAssertEqual(String(decoding: originalData, as: UTF8.self), "[1970-01-01T00:01:40Z] [@target] Hello\n")
+            if firstResponseIsBlank {
+                guard case .failed(_, _, .translation(let result)) = export.state else { return XCTFail("Expected translation retry") }
+                XCTAssertEqual(result.originalURL, original)
+                XCTAssertFalse(manager.fileExists(atPath: translated.path))
+                await export.retryTranslation()
+            }
+            guard case .failed(_, _, .save(let result)) = export.state else { return XCTFail("Expected save retry") }
+            XCTAssertEqual(result.originalURL, original)
+            XCTAssertEqual(try Data(contentsOf: translated), Data("keep".utf8))
+            await export.retry()
+            guard case .failed(_, _, .save) = export.state else { return XCTFail("Conflict must remain retryable") }
+            XCTAssertEqual(try Data(contentsOf: translated), Data("keep".utf8))
+            if scenario == .abandon {
+                export.showSourceURLEntry()
+                try await assertNoPendingRetry(client)
+                await export.start()
+                guard case let .completed(fresh) = export.state else { return XCTFail("Expected new export") }
+                XCTAssertNotEqual(fresh.folderURL, folder)
+                XCTAssertEqual(requests, 2)
+                XCTAssertEqual(try Data(contentsOf: translated), Data("keep".utf8))
+                continue
+            }
+            try manager.removeItem(at: translated)
+            await export.retry()
+            guard case let .completed(saved) = export.state else { return XCTFail("Expected saved translation") }
+            XCTAssertEqual(saved.translatedURL, translated)
+            try await assertNoPendingRetry(client)
+            XCTAssertEqual(try Data(contentsOf: original), originalData)
+            XCTAssertEqual(try String(contentsOf: translated, encoding: .utf8), "[1970-01-01T00:01:40Z] [@target] 你好\n")
+            XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8), "fetch\n")
+            XCTAssertEqual(requests, firstResponseIsBlank ? 2 : 1)
+            XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path).sorted(), ["target.original.txt", "target.zh-Hant.txt"])
+        }
+    }
+
+    private func assertNoPendingRetry(_ client: BundledCommentExportClient) async throws {
+        do {
+            _ = try await client.retryTranslation { _ in }
+            XCTFail("A finished or abandoned export must not be retryable")
+        } catch CommentExportError.noTranslationToRetry {}
+    }
+
     func testCancellingTranslationDoesNotPoisonTheNextFetch() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -278,6 +366,7 @@ final class BundledCommentExportClientTests: XCTestCase {
             }
         }
 
+        try await assertNoPendingRetry(client)
         let secondRequest = CommentExportRequest(
             sourceURL: sourceURL,
             source: .videoComments,
@@ -319,6 +408,21 @@ final class CommentExportTests: XCTestCase {
         XCTAssertTrue(export.canStart)
     }
 
+    func testOriginalSaveFailureRetriesTheWholeExport() async {
+        let client = CommentExportTestClient(hasTranslationKey: true, startResults: [
+            .failure(CommentExportError.saveFailed("full")),
+            .failure(CommentExportError.saveFailed("still full")),
+        ])
+        let export = CommentExport(client: client)
+        export.updateSourceURL("https://youtu.be/demo")
+        export.updateAuthor("@target")
+        await export.start()
+        guard case .failed(_, _, .export) = export.state else { return XCTFail("Expected full retry") }
+        await export.retry()
+        XCTAssertEqual(client.startCount, 2)
+        XCTAssertEqual(client.retryTranslationCount, 0)
+    }
+
     func testTranslationFailureKeepsOriginalAndRetriesWithoutStartingAnotherFetch() async {
         let original = CommentExportResult(
             folderURL: URL(fileURLWithPath: "/Downloads/Video [id]"),
@@ -342,9 +446,8 @@ final class CommentExportTests: XCTestCase {
         export.updateAuthor("@target")
 
         await export.start()
-        if case let .failed(_, diagnostics, canRetryTranslation, result) = export.state {
+        if case let .failed(_, diagnostics, .translation(result)) = export.state {
             XCTAssertEqual(diagnostics, "temporarily unavailable")
-            XCTAssertTrue(canRetryTranslation)
             XCTAssertEqual(result, original)
         } else {
             XCTFail("Expected translation failure")
@@ -515,6 +618,8 @@ private final class CommentExportTestClient: CommentExportClient {
         return try retryResults.removeFirst().get()
     }
 
+    func discardRetry() {}
+
     func cancel() {}
 }
 
@@ -581,6 +686,8 @@ private final class DelayedCommentExportTestClient: CommentExportClient {
     ) async throws -> CommentExportResult {
         throw CommentExportError.noTranslationToRetry
     }
+
+    func discardRetry() {}
 
     func cancel() {
         continuation?.resume(returning: result)

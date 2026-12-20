@@ -168,6 +168,7 @@ enum CommentExportError: LocalizedError, Equatable, Sendable {
     case malformedSource(String)
     case authorNotFound(YouTubeAuthor)
     case saveFailed(String)
+    case translatedSaveFailed(CommentExportResult, String)
     case missingOpenRouterKey
     case translationFailed(CommentExportResult, String)
     case cancelled(CommentExportResult?)
@@ -187,6 +188,8 @@ enum CommentExportError: LocalizedError, Equatable, Sendable {
             "ClipFetch received an unexpected Discussion Source response. Try again."
         case .authorNotFound(let author):
             "No entries by \(author.displayName) were found in the selected Discussion Source."
+        case .translatedSaveFailed:
+            "ClipFetch couldn’t save the translation. Check the folder and retry saving without using more credits."
         case .saveFailed:
             "ClipFetch couldn’t save the Comments and Live Chat Export to Downloads. Check the folder and try again."
         case .missingOpenRouterKey:
@@ -204,7 +207,7 @@ enum CommentExportError: LocalizedError, Equatable, Sendable {
         switch self {
         case .commandFailed(let diagnostics), .malformedSource(let diagnostics), .saveFailed(let diagnostics):
             diagnostics.isEmpty ? nil : diagnostics
-        case .translationFailed(_, let diagnostics):
+        case .translationFailed(_, let diagnostics), .translatedSaveFailed(_, let diagnostics):
             diagnostics.isEmpty ? nil : diagnostics
         default:
             nil
@@ -1287,6 +1290,7 @@ protocol CommentExportClient {
     func retryTranslation(
         onProgress: @escaping @Sendable (CommentExportProgress) -> Void
     ) async throws -> CommentExportResult
+    func discardRetry()
     func cancel()
 }
 
@@ -1297,6 +1301,7 @@ final class BundledCommentExportClient: CommentExportClient {
         let source: DiscussionSource
         let author: YouTubeAuthor
         let result: CommentExportResult
+        var translations: [String: String]?
     }
 
     private let fetcher: YTDLPCommentFetcher
@@ -1328,11 +1333,11 @@ final class BundledCommentExportClient: CommentExportClient {
         _ request: CommentExportRequest,
         onProgress: @escaping @Sendable (CommentExportProgress) -> Void
     ) async throws -> CommentExportResult {
+        discardRetry()
         let apiKey = request.translate ? credentialStore.value() : nil
         guard !request.translate || !(apiKey?.isEmpty ?? true) else {
             throw CommentExportError.missingOpenRouterKey
         }
-        retryContext = nil
         let discussion: FetchedDiscussion
         let resolvedChannelID: String?
         do {
@@ -1372,38 +1377,7 @@ final class BundledCommentExportClient: CommentExportClient {
         guard request.translate else { return original }
 
         let context = TranslationContext(entries: entries, source: request.source, author: request.author, result: original)
-        retryContext = context
-        guard let apiKey else {
-            throw CommentExportError.missingOpenRouterKey
-        }
-        let translator = OpenRouterTranslationClient(apiKey: apiKey, session: session)
-        activeTranslator = translator
-        do {
-            let translations = try await translator.translate(entries, onProgress: onProgress)
-            onProgress(CommentExportProgress(stage: .saving, matchedCount: entries.count))
-            let result = try writer.saveTranslated(
-                entries,
-                source: request.source,
-                author: request.author,
-                translations: translations,
-                alongside: original
-            )
-            activeTranslator = nil
-            retryContext = nil
-            return result
-        } catch is CancellationError {
-            activeTranslator = nil
-            throw CommentExportError.cancelled(original)
-        } catch let error as TranslationError {
-            activeTranslator = nil
-            throw CommentExportError.translationFailed(original, error.localizedDescription)
-        } catch let error as CommentExportError {
-            activeTranslator = nil
-            throw error
-        } catch {
-            activeTranslator = nil
-            throw CommentExportError.translationFailed(original, error.localizedDescription)
-        }
+        return try await finishTranslation(context, apiKey: apiKey, onProgress: onProgress)
     }
 
     func retryTranslation(
@@ -1412,15 +1386,38 @@ final class BundledCommentExportClient: CommentExportClient {
         guard let context = retryContext else {
             throw CommentExportError.noTranslationToRetry
         }
-        guard let key = credentialStore.value(), !key.isEmpty else {
-            throw CommentExportError.missingOpenRouterKey
+        let key = context.translations == nil ? credentialStore.value() : nil
+        return try await finishTranslation(context, apiKey: key, onProgress: onProgress)
+    }
+
+    private func finishTranslation(
+        _ context: TranslationContext,
+        apiKey: String?,
+        onProgress: @escaping @Sendable (CommentExportProgress) -> Void
+    ) async throws -> CommentExportResult {
+        let translations: [String: String]
+        if let cached = context.translations {
+            translations = cached
+        } else {
+            guard let apiKey, !apiKey.isEmpty else {
+                throw CommentExportError.translationFailed(context.result, CommentExportError.missingOpenRouterKey.localizedDescription)
+            }
+            let translator = OpenRouterTranslationClient(apiKey: apiKey, session: session)
+            activeTranslator = translator
+            defer { activeTranslator = nil }
+            do {
+                translations = try await translator.translate(context.entries, onProgress: onProgress)
+            } catch is CancellationError {
+                discardRetry()
+                throw CommentExportError.cancelled(context.result)
+            } catch {
+                retryContext = context
+                throw CommentExportError.translationFailed(context.result, error.localizedDescription)
+            }
         }
 
-        let translator = OpenRouterTranslationClient(apiKey: key, session: session)
-        activeTranslator = translator
+        onProgress(CommentExportProgress(stage: .saving, matchedCount: context.entries.count))
         do {
-            let translations = try await translator.translate(context.entries, onProgress: onProgress)
-            onProgress(CommentExportProgress(stage: .saving, matchedCount: context.entries.count))
             let result = try writer.saveTranslated(
                 context.entries,
                 source: context.source,
@@ -1428,22 +1425,17 @@ final class BundledCommentExportClient: CommentExportClient {
                 translations: translations,
                 alongside: context.result
             )
-            activeTranslator = nil
-            retryContext = nil
+            discardRetry()
             return result
-        } catch is CancellationError {
-            activeTranslator = nil
-            throw CommentExportError.cancelled(context.result)
-        } catch let error as TranslationError {
-            activeTranslator = nil
-            throw CommentExportError.translationFailed(context.result, error.localizedDescription)
-        } catch let error as CommentExportError {
-            activeTranslator = nil
-            throw error
         } catch {
-            activeTranslator = nil
-            throw CommentExportError.translationFailed(context.result, error.localizedDescription)
+            retryContext = context
+            retryContext?.translations = translations
+            throw CommentExportError.translatedSaveFailed(context.result, (error as? CommentExportError)?.diagnostics ?? error.localizedDescription)
         }
+    }
+
+    func discardRetry() {
+        retryContext = nil
     }
 
     func cancel() {
@@ -1456,11 +1448,17 @@ final class BundledCommentExportClient: CommentExportClient {
 
 @MainActor
 final class CommentExport: ObservableObject {
+    enum Retry: Equatable {
+        case export
+        case translation(CommentExportResult)
+        case save(CommentExportResult)
+    }
+
     enum State: Equatable {
         case urlEntry
         case exporting(CommentExportProgress)
         case completed(CommentExportResult)
-        case failed(message: String, diagnostics: String?, canRetryTranslation: Bool, result: CommentExportResult?)
+        case failed(message: String, diagnostics: String?, retry: Retry)
         case cancelled(CommentExportResult?)
     }
 
@@ -1468,7 +1466,16 @@ final class CommentExport: ObservableObject {
     @Published private(set) var discussionSource = DiscussionSource.liveChatReplay
     @Published private(set) var author = ""
     @Published private(set) var translate = true
-    @Published private(set) var state = State.urlEntry
+    @Published private(set) var state = State.urlEntry {
+        didSet {
+            switch state {
+            case .urlEntry, .cancelled:
+                client.discardRetry()
+            default:
+                break
+            }
+        }
+    }
 
     private let client: any CommentExportClient
     private let operation: ActiveOperation
@@ -1599,8 +1606,8 @@ final class CommentExport: ObservableObject {
     }
 
     func retry() async {
-        guard case let .failed(_, _, canRetryTranslation, _) = state else { return }
-        if canRetryTranslation {
+        guard case let .failed(_, _, retry) = state else { return }
+        if retry != .export {
             await retryTranslation()
             return
         }
@@ -1642,14 +1649,20 @@ final class CommentExport: ObservableObject {
     }
 
     func retryTranslation() async {
-        guard case let .failed(_, _, true, result) = state,
-              result != nil,
-              !operation.isActive,
-              operation.acquire() else { return }
+        let progress: CommentExportProgress
+        switch state {
+        case let .failed(_, _, .translation(result)):
+            progress = CommentExportProgress(stage: .translating(completed: 0, total: result.entryCount), matchedCount: result.entryCount)
+        case let .failed(_, _, .save(result)):
+            progress = CommentExportProgress(stage: .saving, matchedCount: result.entryCount)
+        default:
+            return
+        }
+        guard operation.acquire() else { return }
         let requestID = UUID()
         activeRequest = requestID
         cancellationRequested = false
-        state = .exporting(CommentExportProgress(stage: .translating(completed: 0, total: result?.entryCount ?? 0), matchedCount: result?.entryCount))
+        state = .exporting(progress)
         do {
             let translated = try await client.retryTranslation { [weak self] progress in
                 Task { @MainActor [weak self] in
@@ -1707,7 +1720,7 @@ final class CommentExport: ObservableObject {
         switch error {
         case .cancelled(let result):
             return result
-        case .translationFailed(let result, _):
+        case .translationFailed(let result, _), .translatedSaveFailed(let result, _):
             return result
         default:
             return nil
@@ -1720,17 +1733,22 @@ final class CommentExport: ObservableObject {
             return
         }
         guard let error = error as? CommentExportError else {
-            state = .failed(message: "ClipFetch couldn’t export the selected Discussion Source. Try again.", diagnostics: error.localizedDescription, canRetryTranslation: false, result: nil)
+            state = .failed(message: "ClipFetch couldn’t export the selected Discussion Source. Try again.", diagnostics: error.localizedDescription, retry: .export)
             return
         }
 
         switch error {
+        case .translatedSaveFailed(let result, _):
+            state = .failed(
+                message: error.localizedDescription,
+                diagnostics: error.diagnostics,
+                retry: .save(result)
+            )
         case .translationFailed(let result, _):
             state = .failed(
                 message: error.errorDescription ?? "OpenRouter translation failed.",
                 diagnostics: error.diagnostics,
-                canRetryTranslation: true,
-                result: result
+                retry: .translation(result)
             )
         case .cancelled(let result):
             state = .cancelled(result)
@@ -1738,8 +1756,7 @@ final class CommentExport: ObservableObject {
             state = .failed(
                 message: error.errorDescription ?? "ClipFetch couldn’t export the selected Discussion Source.",
                 diagnostics: error.diagnostics,
-                canRetryTranslation: false,
-                result: nil
+                retry: .export
             )
         }
     }
