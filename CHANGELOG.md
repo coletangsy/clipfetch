@@ -5,6 +5,10 @@ and GitHub releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Moved owner assignment and merged remote branch cleanup from GitHub Actions to local commands.
+
 ### Fixed
 
 - Use whole-file metadata or show Unknown when any selected track lacks a usable size.
